@@ -1,6 +1,8 @@
 # Mombasa Port (KPA) Berth & Hazmat Triage Twin
 **COM 316 Assignment 2 · Group A · Case Study A1**: a client-side neuro-symbolic AI control system in a live A-Frame 3D scene.
 
+**▶ Live demo:** https://apollobrian411-bit.github.io/mombasa-port-twin/ (opens in Chrome, Edge or Firefox; nothing to install)
+
 ---
 
 ## 1. How to run it
