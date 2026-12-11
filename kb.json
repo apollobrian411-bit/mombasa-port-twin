@@ -1,0 +1,309 @@
+{
+  "meta": {
+    "title": "Mombasa Port (KPA) Berth & Hazmat Triage — Knowledge Base",
+    "version": "1.0",
+    "notation": "Facts are tuples [predicate, arg1, arg2...]. Words starting with ? are variables (universally quantified). ['test', a, op, b] is a numeric test; $name refers to 'parameters'. ['not', ...] is negation-as-failure (default reasoning).",
+    "uncertainty": "Certainty Factors (MYCIN). CF(conclusion) = CF(rule) x min(CF(premises)). Two rules concluding the same fact are combined with CF = a + b(1 - a) (general MYCIN formula for mixed signs)."
+  },
+
+  "categories": {
+    "SAFETY": 100,
+    "HAZMAT": 80,
+    "DIAGNOSIS": 70,
+    "REEFER": 60,
+    "OPERATIONS": 40,
+    "DEFAULT": 10
+  },
+
+  "parameters": {
+    "reeferWarmDev": 3,
+    "reeferCriticalDev": 6,
+    "thermalSpikeTemp": 55,
+    "fireTemp": 85,
+    "leakLowPPM": 50,
+    "leakHighPPM": 200,
+    "cfThreshold": 0.2
+  },
+
+  "hyperparameters": {
+    "alpha": 1,
+    "testRatio": 0.2,
+    "seed": 7,
+    "heuristicWeight": 1,
+    "hazardPenalty": 8,
+    "congestionWeight": 2,
+    "hazardRadius": 3
+  },
+
+  "sensors": {
+    "temp":           { "reliability": 0.95, "appliesTo": ["general", "reefer", "hazmat"], "unit": "°C",  "description": "Container surface temperature (thermal camera)" },
+    "tempDev":        { "reliability": 0.95, "appliesTo": ["reefer"], "unit": "°C",  "description": "Reefer temperature deviation from its set-point" },
+    "reeferPower":    { "reliability": 1.0,  "appliesTo": ["reefer"], "unit": "",    "description": "Reefer power-rack plug status (on/off)" },
+    "gasPPM":         { "reliability": 0.9,  "appliesTo": ["hazmat"], "unit": "ppm", "description": "Gas / vapour detector on IMDG containers" },
+    "smoke":          { "reliability": 0.85, "appliesTo": ["general", "reefer", "hazmat"], "unit": "",    "description": "Smoke detector" },
+    "craneDown":      { "reliability": 1.0,  "appliesTo": ["crane"],  "unit": "",    "description": "Crane breakdown reported by the operator" },
+    "craneDelayRisk": { "reliability": 1.0,  "appliesTo": ["crane"],  "unit": "",    "description": "Naive Bayes crane-delay prediction (CF = 2p - 1)" },
+    "agvOn":          { "reliability": 1.0,  "appliesTo": ["agv"],    "unit": "",    "description": "AGV position (which lane it is on)" },
+    "vesselBerthed":  { "reliability": 1.0,  "appliesTo": ["crane"],  "unit": "",    "description": "A vessel is alongside the berth" }
+  },
+
+  "actions": [
+    "closeLane", "openLane", "activateSprinkler", "isolate", "soundAlarm", "evacuateAGV",
+    "dispatchReeferTech", "connectGenset", "inspectReeferUnit", "prioritiseLoading",
+    "avoidCrane", "notifyBerthPlanner", "restow"
+  ],
+
+  "conflicts": [
+    { "a": "closeLane", "b": "openLane", "reason": "A lane cannot be closed for hazard isolation and kept open for vessel turnaround at the same time" },
+    { "a": "avoidCrane", "b": "craneAvailable", "reason": "A crane cannot be avoided and available at the same time" }
+  ],
+
+  "rules": [
+    { "id": "R01", "category": "DIAGNOSIS", "cf": 0.7, "name": "Reefer is warming above set-point",
+      "fopl": "∀c,v Reefer(c) ∧ TempDev(c,v) ∧ v > reeferWarmDev → ReeferWarm(c)",
+      "if": [["reefer", "?c"], ["tempDev", "?c", "?v"], ["test", "?v", ">", "$reeferWarmDev"]],
+      "then": [["reeferWarm", "?c"]] },
+
+    { "id": "R02", "category": "DIAGNOSIS", "cf": 0.9, "name": "Reefer temperature is critical (cargo spoilage)",
+      "fopl": "∀c,v Reefer(c) ∧ TempDev(c,v) ∧ v > reeferCriticalDev → ReeferCritical(c)",
+      "if": [["reefer", "?c"], ["tempDev", "?c", "?v"], ["test", "?v", ">", "$reeferCriticalDev"]],
+      "then": [["reeferCritical", "?c"]] },
+
+    { "id": "R03", "category": "DIAGNOSIS", "cf": 0.95, "name": "Reefer has lost rack power",
+      "fopl": "∀c Reefer(c) ∧ ReeferPower(c, off) → ReeferPowerFault(c)",
+      "if": [["reefer", "?c"], ["reeferPower", "?c", "off"]],
+      "then": [["reeferPowerFault", "?c"]] },
+
+    { "id": "R04", "category": "DIAGNOSIS", "cf": 0.9, "name": "Warm reefer without power = cooling failure",
+      "fopl": "∀c ReeferWarm(c) ∧ ReeferPowerFault(c) → CoolingFailure(c)",
+      "if": [["reeferWarm", "?c"], ["reeferPowerFault", "?c"]],
+      "then": [["coolingFailure", "?c"]] },
+
+    { "id": "R05", "category": "DIAGNOSIS", "cf": 0.8, "name": "Thermal spike on a container",
+      "fopl": "∀c,t Temp(c,t) ∧ t > thermalSpikeTemp → ThermalSpike(c)",
+      "if": [["temp", "?c", "?t"], ["test", "?t", ">", "$thermalSpikeTemp"]],
+      "then": [["thermalSpike", "?c"]] },
+
+    { "id": "R06", "category": "DIAGNOSIS", "cf": 0.95, "name": "Thermal spike with smoke = fire",
+      "fopl": "∀c ThermalSpike(c) ∧ Smoke(c) → Fire(c)",
+      "if": [["thermalSpike", "?c"], ["smoke", "?c"]],
+      "then": [["fire", "?c"]] },
+
+    { "id": "R07", "category": "DIAGNOSIS", "cf": 0.7, "name": "Extreme temperature alone suggests fire",
+      "fopl": "∀c,t Temp(c,t) ∧ t > fireTemp → Fire(c)",
+      "if": [["temp", "?c", "?t"], ["test", "?t", ">", "$fireTemp"]],
+      "then": [["fire", "?c"]] },
+
+    { "id": "R08", "category": "DIAGNOSIS", "cf": 0.6, "name": "Gas detector above low alarm = possible leak",
+      "fopl": "∀c,k,v Hazmat(c,k) ∧ GasPPM(c,v) ∧ v > leakLowPPM → Leak(c)",
+      "if": [["hazmat", "?c", "?k"], ["gasPPM", "?c", "?v"], ["test", "?v", ">", "$leakLowPPM"]],
+      "then": [["leak", "?c"]] },
+
+    { "id": "R09", "category": "DIAGNOSIS", "cf": 0.9, "name": "Gas detector above high alarm = confirmed leak",
+      "fopl": "∀c,k,v Hazmat(c,k) ∧ GasPPM(c,v) ∧ v > leakHighPPM → Leak(c)",
+      "if": [["hazmat", "?c", "?k"], ["gasPPM", "?c", "?v"], ["test", "?v", ">", "$leakHighPPM"]],
+      "then": [["leak", "?c"]] },
+
+    { "id": "R10", "category": "HAZMAT", "cf": 0.9, "name": "Leak from IMDG class 6.1 = toxic release",
+      "fopl": "∀c Leak(c) ∧ Hazmat(c, 6.1) → ToxicRelease(c)",
+      "if": [["leak", "?c"], ["hazmat", "?c", "6.1"]],
+      "then": [["toxicRelease", "?c"]] },
+
+    { "id": "R11", "category": "HAZMAT", "cf": 0.9, "name": "Leak from IMDG class 2.1 = flammable gas release",
+      "fopl": "∀c Leak(c) ∧ Hazmat(c, 2.1) → FlammableRelease(c)",
+      "if": [["leak", "?c"], ["hazmat", "?c", "2.1"]],
+      "then": [["flammableRelease", "?c"]] },
+
+    { "id": "R12", "category": "HAZMAT", "cf": 0.8, "name": "Leak from IMDG class 3 = flammable vapour release",
+      "fopl": "∀c Leak(c) ∧ Hazmat(c, 3) → FlammableRelease(c)",
+      "if": [["leak", "?c"], ["hazmat", "?c", "3"]],
+      "then": [["flammableRelease", "?c"]] },
+
+    { "id": "R13", "category": "HAZMAT", "cf": 0.85, "name": "Leak from IMDG class 8 = corrosive spill",
+      "fopl": "∀c Leak(c) ∧ Hazmat(c, 8) → CorrosiveSpill(c)",
+      "if": [["leak", "?c"], ["hazmat", "?c", "8"]],
+      "then": [["corrosiveSpill", "?c"]] },
+
+    { "id": "R14", "category": "HAZMAT", "cf": 0.9, "name": "Flammable liquid next to a fire is exposed",
+      "fopl": "∀c,d Hazmat(c, 3) ∧ Adjacent(c,d) ∧ Fire(d) → ExposedToFire(c)",
+      "if": [["hazmat", "?c", "3"], ["adjacent", "?c", "?d"], ["fire", "?d"]],
+      "then": [["exposedToFire", "?c"]] },
+
+    { "id": "R15", "category": "HAZMAT", "cf": 0.95, "name": "Flammable gas next to a fire is exposed",
+      "fopl": "∀c,d Hazmat(c, 2.1) ∧ Adjacent(c,d) ∧ Fire(d) → ExposedToFire(c)",
+      "if": [["hazmat", "?c", "2.1"], ["adjacent", "?c", "?d"], ["fire", "?d"]],
+      "then": [["exposedToFire", "?c"]] },
+
+    { "id": "R16", "category": "HAZMAT", "cf": 0.9, "name": "Flammable release next to a heat source = ignition risk",
+      "fopl": "∀c,d FlammableRelease(c) ∧ Adjacent(c,d) ∧ ThermalSpike(d) → IgnitionRisk(c)",
+      "if": [["flammableRelease", "?c"], ["adjacent", "?c", "?d"], ["thermalSpike", "?d"]],
+      "then": [["ignitionRisk", "?c"]] },
+
+    { "id": "R17", "category": "HAZMAT", "cf": 0.85, "name": "Dangerous goods container is heating up",
+      "fopl": "∀c,k Hazmat(c,k) ∧ ThermalSpike(c) → HazmatHeating(c)",
+      "if": [["hazmat", "?c", "?k"], ["thermalSpike", "?c"]],
+      "then": [["hazmatHeating", "?c"]] },
+
+    { "id": "R18", "category": "HAZMAT", "cf": 1.0, "name": "IMDG segregation: oxidiser must not touch flammable liquid",
+      "fopl": "∀c,d Hazmat(c, 5.1) ∧ Adjacent(c,d) ∧ Hazmat(d, 3) → SegregationViolation(c,d)",
+      "if": [["hazmat", "?c", "5.1"], ["adjacent", "?c", "?d"], ["hazmat", "?d", "3"]],
+      "then": [["segregationViolation", "?c", "?d"]] },
+
+    { "id": "R19", "category": "HAZMAT", "cf": 1.0, "name": "Toxic release makes its block a hazard zone",
+      "fopl": "∀c,b ToxicRelease(c) ∧ InBlock(c,b) → HazardBlock(b)",
+      "if": [["toxicRelease", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["hazardBlock", "?b"]] },
+
+    { "id": "R20", "category": "HAZMAT", "cf": 0.9, "name": "Flammable release makes its block a hazard zone",
+      "fopl": "∀c,b FlammableRelease(c) ∧ InBlock(c,b) → HazardBlock(b)",
+      "if": [["flammableRelease", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["hazardBlock", "?b"]] },
+
+    { "id": "R21", "category": "HAZMAT", "cf": 1.0, "name": "Fire makes its block a hazard zone",
+      "fopl": "∀c,b Fire(c) ∧ InBlock(c,b) → HazardBlock(b)",
+      "if": [["fire", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["hazardBlock", "?b"]] },
+
+    { "id": "R22", "category": "HAZMAT", "cf": 0.7, "name": "Corrosive spill makes its block a hazard zone",
+      "fopl": "∀c,b CorrosiveSpill(c) ∧ InBlock(c,b) → HazardBlock(b)",
+      "if": [["corrosiveSpill", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["hazardBlock", "?b"]] },
+
+    { "id": "R23", "category": "HAZMAT", "cf": 0.9, "name": "Fire-exposed dangerous goods make the block a hazard zone",
+      "fopl": "∀c,b ExposedToFire(c) ∧ InBlock(c,b) → HazardBlock(b)",
+      "if": [["exposedToFire", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["hazardBlock", "?b"]] },
+
+    { "id": "R24", "category": "SAFETY", "cf": 1.0, "name": "Close (revoke) every transit lane around a hazard block",
+      "fopl": "∀b,l HazardBlock(b) ∧ Borders(l,b) → CloseLane(l)",
+      "if": [["hazardBlock", "?b"], ["borders", "?l", "?b"]],
+      "then": [["closeLane", "?l"]] },
+
+    { "id": "R25", "category": "SAFETY", "cf": 1.0, "name": "Fire: activate deluge sprinklers",
+      "fopl": "∀c Fire(c) → ActivateSprinkler(c)",
+      "if": [["fire", "?c"]],
+      "then": [["activateSprinkler", "?c"]] },
+
+    { "id": "R26", "category": "SAFETY", "cf": 0.9, "name": "Boundary cooling of fire-exposed dangerous goods",
+      "fopl": "∀c ExposedToFire(c) → ActivateSprinkler(c)",
+      "if": [["exposedToFire", "?c"]],
+      "then": [["activateSprinkler", "?c"]] },
+
+    { "id": "R27", "category": "SAFETY", "cf": 0.8, "name": "Cool a heating dangerous goods container",
+      "fopl": "∀c HazmatHeating(c) → ActivateSprinkler(c)",
+      "if": [["hazmatHeating", "?c"]],
+      "then": [["activateSprinkler", "?c"]] },
+
+    { "id": "R28", "category": "SAFETY", "cf": 1.0, "name": "Isolate every dangerous goods container inside a hazard block",
+      "fopl": "∀b,c,k HazardBlock(b) ∧ InBlock(c,b) ∧ Hazmat(c,k) → Isolate(c)",
+      "if": [["hazardBlock", "?b"], ["inBlock", "?c", "?b"], ["hazmat", "?c", "?k"]],
+      "then": [["isolate", "?c"]] },
+
+    { "id": "R29", "category": "SAFETY", "cf": 1.0, "name": "Toxic release: sound evacuation alarm for the block",
+      "fopl": "∀c,b ToxicRelease(c) ∧ InBlock(c,b) → SoundAlarm(b)",
+      "if": [["toxicRelease", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["soundAlarm", "?b"]] },
+
+    { "id": "R30", "category": "SAFETY", "cf": 1.0, "name": "Ignition risk: sound evacuation alarm for the block",
+      "fopl": "∀c,b IgnitionRisk(c) ∧ InBlock(c,b) → SoundAlarm(b)",
+      "if": [["ignitionRisk", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["soundAlarm", "?b"]] },
+
+    { "id": "R42", "category": "SAFETY", "cf": 0.9, "name": "Fire: sound fire alarm for the block",
+      "fopl": "∀c,b Fire(c) ∧ InBlock(c,b) → SoundAlarm(b)",
+      "if": [["fire", "?c"], ["inBlock", "?c", "?b"]],
+      "then": [["soundAlarm", "?b"]] },
+
+    { "id": "R31", "category": "SAFETY", "cf": 1.0, "name": "Evacuate any AGV standing on a closed lane",
+      "fopl": "∀a,l AgvOn(a,l) ∧ CloseLane(l) → EvacuateAGV(a)",
+      "if": [["agvOn", "?a", "?l"], ["closeLane", "?l"]],
+      "then": [["evacuateAGV", "?a"]] },
+
+    { "id": "R32", "category": "REEFER", "cf": 0.9, "name": "Cooling failure: dispatch reefer technician",
+      "fopl": "∀c CoolingFailure(c) → DispatchReeferTech(c)",
+      "if": [["coolingFailure", "?c"]],
+      "then": [["dispatchReeferTech", "?c"]] },
+
+    { "id": "R33", "category": "REEFER", "cf": 0.85, "name": "Critical reefer without power: connect backup genset",
+      "fopl": "∀c ReeferCritical(c) ∧ ReeferPowerFault(c) → ConnectGenset(c)",
+      "if": [["reeferCritical", "?c"], ["reeferPowerFault", "?c"]],
+      "then": [["connectGenset", "?c"]] },
+
+    { "id": "R34", "category": "OPERATIONS", "cf": 0.6, "name": "Critical reefer and vessel alongside: prioritise loading to a powered ship slot",
+      "fopl": "∀c ReeferCritical(c) ∧ VesselBerthed → PrioritiseLoading(c)",
+      "if": [["reeferCritical", "?c"], ["vesselBerthed"]],
+      "then": [["prioritiseLoading", "?c"]] },
+
+    { "id": "R35", "category": "REEFER", "cf": 0.6, "name": "Warm reefer WITH power: suspect compressor/door, inspect unit",
+      "fopl": "∀c ReeferWarm(c) ∧ ¬ReeferPowerFault(c) → InspectReeferUnit(c)",
+      "if": [["reeferWarm", "?c"], ["not", "reeferPowerFault", "?c"]],
+      "then": [["inspectReeferUnit", "?c"]] },
+
+    { "id": "R36", "category": "OPERATIONS", "cf": 0.8, "name": "ML predicts crane delay during vessel operations: divert AGVs",
+      "fopl": "∀q CraneDelayRisk(q) ∧ VesselBerthed → AvoidCrane(q)",
+      "if": [["craneDelayRisk", "?q"], ["vesselBerthed"]],
+      "then": [["avoidCrane", "?q"]] },
+
+    { "id": "R37", "category": "OPERATIONS", "cf": 1.0, "name": "Crane breakdown: divert AGVs",
+      "fopl": "∀q CraneDown(q) → AvoidCrane(q)",
+      "if": [["craneDown", "?q"]],
+      "then": [["avoidCrane", "?q"]] },
+
+    { "id": "R38", "category": "OPERATIONS", "cf": 0.7, "name": "Avoided crane with vessel alongside: notify berth planner",
+      "fopl": "∀q AvoidCrane(q) ∧ VesselBerthed → NotifyBerthPlanner(q)",
+      "if": [["avoidCrane", "?q"], ["vesselBerthed"]],
+      "then": [["notifyBerthPlanner", "?q"]] },
+
+    { "id": "R39", "category": "OPERATIONS", "cf": 0.7, "name": "Vessel alongside: keep quay routes open for turnaround",
+      "fopl": "∀l VesselBerthed ∧ QuayRoute(l) → OpenLane(l)",
+      "if": [["vesselBerthed"], ["quayRoute", "?l"]],
+      "then": [["openLane", "?l"]] },
+
+    { "id": "R40", "category": "OPERATIONS", "cf": 0.9, "name": "Segregation violation: restow the oxidiser",
+      "fopl": "∀c,d SegregationViolation(c,d) → Restow(c)",
+      "if": [["segregationViolation", "?c", "?d"]],
+      "then": [["restow", "?c"]] },
+
+    { "id": "R41", "category": "DIAGNOSIS", "cf": -0.3, "name": "NEGATIVE evidence: hot reefer with power on may be sun glare / compressor heat, not fire",
+      "fopl": "∀c ThermalSpike(c) ∧ Reefer(c) ∧ ReeferPower(c, on) → ¬Fire(c)  (CF −0.3)",
+      "if": [["thermalSpike", "?c"], ["reefer", "?c"], ["reeferPower", "?c", "on"]],
+      "then": [["fire", "?c"]] },
+
+    { "id": "D1", "category": "DEFAULT", "cf": 0.9, "name": "DEFAULT: a lane is open unless it is believed closed",
+      "fopl": "Lane(l) : ¬CloseLane(l) / OpenLane(l)   (default logic)",
+      "if": [["lane", "?l"], ["not", "closeLane", "?l"]],
+      "then": [["openLane", "?l"]] },
+
+    { "id": "D2", "category": "DEFAULT", "cf": 0.9, "name": "DEFAULT: a crane is available unless it must be avoided",
+      "fopl": "Crane(q) : ¬AvoidCrane(q) / CraneAvailable(q)   (default logic)",
+      "if": [["crane", "?q"], ["not", "avoidCrane", "?q"]],
+      "then": [["craneAvailable", "?q"]] },
+
+    { "id": "D3", "category": "DEFAULT", "cf": 0.8, "name": "DEFAULT: a reefer is fine unless it is believed warm",
+      "fopl": "Reefer(c) : ¬ReeferWarm(c) / ReeferOK(c)   (default logic)",
+      "if": [["reefer", "?c"], ["not", "reeferWarm", "?c"]],
+      "then": [["reeferOK", "?c"]] }
+  ],
+
+  "constraints": [
+    { "id": "C1", "fopl": "∀l ¬(OpenLane(l) ∧ CloseLane(l))",
+      "description": "A lane is never both open and closed",
+      "violation": [["openLane", "?l"], ["closeLane", "?l"]] },
+
+    { "id": "C2", "fopl": "∀c,d ¬(Hazmat(c, 5.1) ∧ Hazmat(d, 3) ∧ Adjacent(c,d))",
+      "description": "IMDG segregation: oxidisers (5.1) are never stowed next to flammable liquids (3)",
+      "violation": [["hazmat", "?c", "5.1"], ["adjacent", "?c", "?d"], ["hazmat", "?d", "3"]] },
+
+    { "id": "C3", "fopl": "∀c Fire(c) → ActivateSprinkler(c)",
+      "description": "Every container believed on fire has its sprinklers activated",
+      "violation": [["fire", "?c"], ["not", "activateSprinkler", "?c"]] },
+
+    { "id": "C4", "fopl": "∀a,l AgvOn(a,l) ∧ CloseLane(l) → EvacuateAGV(a)",
+      "description": "No AGV remains on a closed lane without an evacuation order",
+      "violation": [["agvOn", "?a", "?l"], ["closeLane", "?l"], ["not", "evacuateAGV", "?a"]] },
+
+    { "id": "C5", "fopl": "∀q ¬(AvoidCrane(q) ∧ CraneAvailable(q))",
+      "description": "A crane is never both avoided and available",
+      "violation": [["avoidCrane", "?q"], ["craneAvailable", "?q"]] }
+  ]
+}

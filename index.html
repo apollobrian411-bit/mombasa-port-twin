@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mombasa Port Berth &amp; Hazmat Triage Twin · COM 316 A1</title>
+  <!-- A-Frame is stored locally in lib/ so the demo works without internet -->
+  <script src="lib/aframe.min.js"></script>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <div id="loading">Loading the knowledge base, training Naive Bayes and building the yard…</div>
+  <div id="alarm" hidden></div>
+  <div id="toast"></div>
+
+  <!-- ============ LEFT: CONTROL PANEL ============ -->
+  <aside id="control-panel" class="panel left">
+    <button id="toggle-left" class="toggle" title="Show / hide">☰</button>
+    <div class="panel-body">
+      <h1>Mombasa Port Hazmat Triage Twin</h1>
+      <p class="muted">KPA Kilindini container yard · Neuro-symbolic AI (A*, Naive Bayes, CF rules)</p>
+      <p id="status" class="status">Starting…</p>
+
+      <section>
+        <h2>1 · Click tool <span class="muted">(then click a container)</span></h2>
+        <label><input type="radio" name="fault" value="inspect" checked> Inspect (HOW / WHY)</label>
+        <label><input type="radio" name="fault" value="cooling"> Reefer cooling failure <span class="chip reefer">white</span></label>
+        <label><input type="radio" name="fault" value="leak"> Chemical / gas leak <span class="chip hazmat">orange</span></label>
+        <label><input type="radio" name="fault" value="fire"> Thermal spike / fire</label>
+        <label><input type="radio" name="fault" value="clear"> Clear fault</label>
+        <p id="selected" class="muted"></p>
+        <button id="btn-deselect" class="small">Deselect</button>
+      </section>
+
+      <section>
+        <h2>2 · Demo scenarios</h2>
+        <div class="grid2">
+          <button data-scenario="reefer">Reefer cooling failure</button>
+          <button data-scenario="quayLeak">Leak beside quay (conflict)</button>
+          <button data-scenario="toxic">Toxic leak in IMDG block</button>
+          <button data-scenario="fire">Reefer fire beside flammable</button>
+          <button data-scenario="storm">Rain + QC2 overdue (ML)</button>
+          <button id="btn-reset" class="danger">Reset everything</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>3 · Port conditions <span class="muted">(Naive Bayes inputs)</span></h2>
+        <div class="row"><span>Weather</span>
+          <select id="weather"><option value="clear">Clear</option><option value="rain">Rain (long rains)</option><option value="strong_wind">Strong wind (Kusi/Kaskazi)</option></select></div>
+        <div class="row"><span>Shift</span>
+          <select id="shift"><option value="day">Day</option><option value="night">Night</option></select></div>
+        <div class="row"><span>Yard queue</span>
+          <select id="queue"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+        <label><input type="checkbox" id="vessel" checked> Vessel berthed (turnaround in progress)</label>
+        <table class="cranes">
+          <tr><th>Crane</th><th>Age</th><th>Maintenance</th><th>Breakdown</th></tr>
+          <tr><td>QC1</td><td>new</td><td><select id="maint-QC1"><option value="ok">ok</option><option value="overdue">overdue</option></select></td><td><input type="checkbox" id="down-QC1"></td></tr>
+          <tr><td>QC2</td><td>old</td><td><select id="maint-QC2"><option value="ok">ok</option><option value="overdue">overdue</option></select></td><td><input type="checkbox" id="down-QC2"></td></tr>
+          <tr><td>QC3</td><td>mid</td><td><select id="maint-QC3"><option value="ok">ok</option><option value="overdue">overdue</option></select></td><td><input type="checkbox" id="down-QC3"></td></tr>
+        </table>
+      </section>
+
+      <section>
+        <h2>4 · Hyper-parameters <span class="muted">(viva: change live)</span></h2>
+        <div class="slider"><span>A* heuristic weight w</span><input type="range" data-param="heuristicWeight" min="1" max="3" step="0.1"><output></output></div>
+        <div class="slider"><span>A* hazard penalty</span><input type="range" data-param="hazardPenalty" min="0" max="30" step="1"><output></output></div>
+        <div class="slider"><span>A* hazard radius (cells)</span><input type="range" data-param="hazardRadius" min="1" max="6" step="1"><output></output></div>
+        <div class="slider"><span>A* congestion weight</span><input type="range" data-param="congestionWeight" min="0" max="10" step="0.5"><output></output></div>
+        <div class="slider"><span>Naive Bayes α (Laplace)</span><input type="range" data-param="alpha" min="0.1" max="10" step="0.1"><output></output></div>
+        <div class="slider"><span>Belief CF threshold</span><input type="range" data-param="cfThreshold" min="0.05" max="0.95" step="0.05"><output></output></div>
+        <button id="btn-reload-kb">Reload kb.json (after editing rules)</button>
+      </section>
+
+      <section>
+        <h2>5 · ML model metrics</h2>
+        <div id="ml-metrics" class="muted">Training…</div>
+      </section>
+
+      <section>
+        <h2>Camera</h2>
+        <div class="grid2">
+          <button data-view="overview">Overview</button>
+          <button data-view="board">XAI board</button>
+          <button data-view="quay">Quay cranes</button>
+          <button data-view="hazmat">IMDG blocks</button>
+        </div>
+        <p class="muted">Drag to look around · W A S D to fly</p>
+      </section>
+
+      <section class="legend">
+        <span class="chip general">general</span><span class="chip reefer">reefer</span><span class="chip hazmat">IMDG hazmat</span>
+        <span class="chip closed">closed lane</span><span class="chip zone">hazard zone</span>
+      </section>
+    </div>
+  </aside>
+
+  <!-- ============ RIGHT: TRACE PANEL ============ -->
+  <aside id="trace-panel" class="panel right">
+    <button id="toggle-right" class="toggle" title="Show / hide">☰</button>
+    <div class="panel-body" id="trace"><p class="muted">Waiting for the first AI cycle…</p></div>
+  </aside>
+
+  <!-- ============ 3D SCENE ============ -->
+  <a-scene renderer="antialias: true; colorManagement: true"
+           background="color: #a9cce3"
+           cursor="rayOrigin: mouse"
+           raycaster="objects: .clickable; far: 400"
+           xr-mode-ui="enabled: false"
+           loading-screen="enabled: false">
+    <a-entity light="type: ambient; intensity: 0.7; color: #ffffff"></a-entity>
+    <a-entity light="type: directional; intensity: 1.6; color: #fff4e0" position="-30 50 40"></a-entity>
+    <a-entity light="type: hemisphere; color: #cfe8ff; groundColor: #3b3f45; intensity: 0.6"></a-entity>
+    <a-entity id="camera" camera="fov: 60; far: 1000" position="0 34 46"
+              look-controls="pointerLockEnabled: false"
+              wasd-controls="fly: true; acceleration: 90"></a-entity>
+    <a-entity id="world"></a-entity>
+  </a-scene>
+</body>
+</html>
